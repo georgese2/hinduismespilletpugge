@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="no">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Hinduisme — Forbedret Puggespill</title>
+  <style>
+    :root{
+      --bg-top: #fff3e6;
+      --bg-bottom: #ffe8c8;
+      --ground: #6b4f3a;
+      --accent: #d98324;
+      --card: #fffdfa;
+    }
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,var(--bg-top),var(--bg-bottom));display:flex;align-items:center;justify-content:center}
+    .wrap{width:94%;max-width:1000px;padding:16px;border-radius:12px;background:rgba(255,255,255,0.7);box-shadow:0 10px 30px rgba(0,0,0,0.08)}
+    h1{margin:0 0 10px 0;text-align:center;color:#2b2b2b}
+    #game{width:100%;height:420px;border-radius:10px;display:block;background:#f7f5f2}
+    .hud{display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:12px}
+    .left .small{font-size:14px;color:#2b2b2b}
+    .right{display:flex;align-items:center;gap:8px}
+    button{background:var(--accent);color:white;border:0;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:600}
+    .mute{background:#6d9aa7}
+    .help{margin-top:8px;color:#444;font-size:13px;text-align:center}
+    @media(max-width:520px){ #game{height:320px} }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Hinduisme — Forbedret Puggespill (forhåndsvisning)</h1>
+    <canvas id="game" width="900" height="420"></canvas>
+
+    <div class="hud">
+      <div class="left">
+        <div style="font-size:14px"><strong>Mål:</strong> Samle ordene som passer definisjonen. <span id="definition" style="font-style:italic"></span></div>
+      </div>
+      <div class="right">
+        <div style="font-size:14px">Poeng: <span id="score">0</span> — Liv: <span id="lives">3</span></div>
+        <button id="startBtn">Start / Restart</button>
+        <button id="pauseBtn" class="mute">Pause</button>
+      </div>
+    </div>
+
+    <div class="help">Styring: <strong>Mellomrom</strong> = hopp · <strong>Pil ned</strong> = skli under feilord. Klikk på canvas for å hoppe.</div>
+  </div>
+
+<script>
+/* ----------- Data (norsk) ----------- */
+const vocab = [
+  {term:'Mangfold', def:'Det er når det er forskjellige folk i et samfunn eller et sted'},
+  {term:'Mantra', def:'En lyd eller et ord som gjentas etter tid man kan meditere til'},
+  {term:'Tempel', def:'Et sted hinduer og andre religiøse folk ber til guden sin'},
+  {term:'Divali', def:'En lysfest i hinduismen'},
+  {term:'Avatar', def:'i hinduismen er det blåe figurer Vishnu kan velge mellom å være'},
+  {term:'Shiva', def:'han er den øverste guden for en tredjedel av hinduene, han er en ødelegger men også en mektig skaper'},
+  {term:'Yoga', def:'En bevegelse for å ikke tenke å beherske kroppen, tankene og sansene'},
+  {term:'Symboler', def:'Symboler er en logo eller en ting som er veldig kjent i religionen'},
+  {term:'Etikk', def:'Etikk er å gjøre det som er rett ikke galt'},
+  {term:'Karma', def:'Det er at handlinger man gjør kan ha konsekvenser'},
+  {term:'Guru', def:'Guru er en åndelig lærer som har oppnådd høy åndelig instinkt'}
+];
+
+/* ----------- Setup canvas ----------- */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W = canvas.width, H = canvas.height;
+
+/* UI refs */
+const defEl = document.getElementById('definition');
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const startBtn = document.getElementById('startBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+
+/* ----------- Game state ----------- */
+let player, items = [], particles = [];
+let running = false, paused = false;
+let score = 0, lives = 3;
+let gravity = 0.95, baseSpeed = 3.2, spawnTimer = 0, spawnInterval = 110;
+let target = null, frame = 0;
+let reaction = { state: 'idle', timer: 0 };
+
+/* ----------- Utils ----------- */
+function rand(a,b){ return Math.floor(Math.random()*(b-a+1))+a; }
+function pick(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+
+/* ----------- Player ----------- */
+function createPlayer(){
+  return { x:90, y:H-120, w:36, h:54, vy:0, jumping:false, sliding:false, slideTimer:0 };
+}
+
+/* ----------- Target definition ----------- */
+function pickTarget(){
+  target = pick(vocab);
+  defEl.textContent = target.def;
+}
+
+/* ----------- Reset / Start ----------- */
+function reset(){
+  score = 0; lives = 3; baseSpeed = 3.2; spawnInterval = 110;
+  items = []; particles = [];
+  player = createPlayer();
+  pickTarget();
+  running = true; paused = false;
+  updateHUD();
+  startLoop();
+}
+
+/* ----------- HUD ----------- */
+function updateHUD(){ scoreEl.textContent = score; livesEl.textContent = lives; }
+
+/* ----------- Spawn items (words) ----------- */
+function spawnEntities(){
+  spawnTimer++;
+  if(spawnTimer < spawnInterval) return;
+  spawnTimer = 0;
+  if(spawnInterval > 45) spawnInterval -= 1;
+
+  const isCorrect = Math.random() < 0.46;
+  let term = isCorrect ? target.term : pick(vocab.filter(v => v.term !== target.term)).term;
+  const y = H - 170; // fixed y so slide matters
+  items.push({ x: W + 40, y, w:110, h:44, speed: baseSpeed + Math.random()*1.8, term, correct: isCorrect });
+}
+
+/* ----------- Collision ----------- */
+function rects(a,b){ return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+
+/* ----------- Reaction (Khaby-like) ----------- */
+function triggerReaction(){ reaction.state = 'react'; reaction.timer = 70; }
+
+/* ----------- Particles ----------- */
+function spawnParticles(x,y,color){
+  for(let i=0;i<10;i++){
+    particles.push({ x, y, vx:(Math.random()-0.5)*3, vy:(Math.random()-1.5)*-2, life: rand(30,70), color });
+  }
+}
+
+/* ----------- Update loop ----------- */
+function update(){
+  if(!running || paused) return;
+  frame++;
+
+  // player physics
+  player.vy += gravity; player.y += player.vy;
+  if(player.y > H - 120){ player.y = H - 120; player.vy = 0; player.jumping = false; }
+
+  // sliding handling
+  if(player.sliding){
+    player.slideTimer--;
+    player.h = 34;
+    player.y = H - 100; // lowered when sliding
+    if(player.slideTimer <= 0){
+      player.sliding = false; player.h = 54; player.y = H - 120;
+    }
+  }
+
+  // spawn & move
+  spawnEntities();
+  items.forEach(it => it.x -= it.speed);
+  items = items.filter(it => it.x + it.w > -120);
+
+  // check collisions with items
+  for(let it of items.slice()){
+    if(rects(player, it)){
+      if(it.correct){
+        score += 10;
+        spawnParticles(it.x + it.w/2, it.y + it.h/2, '#ffd27f');
+        pickTarget();
+      } else {
+        if(player.sliding){
+          // safe: you slid under -> small bonus
+          score += 2;
+          spawnParticles(it.x + it.w/2, it.y + it.h/2, '#cfe8d6');
+        } else {
+          score -= 5; lives--;
+          spawnParticles(it.x + it.w/2, it.y + it.h/2, '#f3a6a6');
+          triggerReaction();
+          if(lives <= 0){ gameOver(); return; }
+        }
+      }
+      items = items.filter(x => x !== it);
+      updateHUD();
+    }
+  }
+
+  // update particles
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += 0.08; p.life--; });
+  particles = particles.filter(p => p.life > 0);
+
+  // reaction timer update
+  if(reaction.state === 'react'){
+    reaction.timer--;
+    if(reaction.timer <= 0) reaction.state = 'idle';
+  }
+
+  // difficulty ramp
+  if(frame % 900 === 0) baseSpeed += 0.6;
+}
+
+/* ----------- Draw ----------- */
+function drawTempleBackground(){
+  // warm sky
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#fff3e6'); g.addColorStop(1,'#ffe8c8');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+  // distant silhouettes / domes
+  ctx.fillStyle = 'rgba(204,127,43,0.28)';
+  ctx.beginPath(); ctx.moveTo(40,H-140); ctx.lineTo(140,H-280); ctx.lineTo(260,H-140); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(183,103,18,0.18)'; ctx.fillRect(300,H-200,80,140); ctx.fillRect(420,H-220,100,160);
+  ctx.fillStyle = 'rgba(183,103,18,0.28)'; ctx.beginPath(); ctx.arc(560,H-220,36,0,Math.PI*2); ctx.fill();
+}
+
+function drawReactionFigure(){
+  const x = 70, y = H - 180;
+  ctx.save();
+  ctx.globalAlpha = 0.95;
+  // torso
+  ctx.fillStyle = '#2d2d2d'; ctx.fillRect(x-8, y-14, 16, 36);
+  // head
+  ctx.beginPath(); ctx.arc(x, y-36, 12, 0, Math.PI*2); ctx.fill();
+  // legs
+  ctx.fillRect(x-12, y+22, 8, 18); ctx.fillRect(x+4, y+22, 8, 18);
+  // arms
+  ctx.strokeStyle = '#2d2d2d'; ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.beginPath();
+  if(reaction.state === 'idle'){
+    ctx.moveTo(x-8, y-6); ctx.lineTo(x-28, y+14);
+    ctx.moveTo(x+8, y-6); ctx.lineTo(x+28, y+14);
+  } else {
+    // clear horizontal gesture
+    ctx.moveTo(x-8, y-6); ctx.lineTo(x-44, y-6);
+    ctx.moveTo(x+8, y-6); ctx.lineTo(x+44, y-6);
+  }
+  ctx.stroke();
+  // eyes
+  ctx.fillStyle = '#fff'; ctx.fillRect(x-5, y-40, 4, 4); ctx.fillRect(x+1, y-40, 4, 4);
+  ctx.restore();
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  // temple bg
+  drawTempleBackground();
+
+  // reaction figure (background)
+  drawReactionFigure();
+
+  // ground
+  ctx.fillStyle = 'var(--ground)'; ctx.fillRect(0, H-80, W, 80);
+
+  // player
+  ctx.fillStyle = '#2b7a78'; ctx.fillRect(player.x, player.y, player.w, player.h);
+  ctx.beginPath(); ctx.arc(player.x + player.w/2, player.y - 8, 10, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillRect(player.x+8, player.y+18, 6, 6); ctx.fillRect(player.x+20, player.y+18, 6, 6);
+
+  // items (words)
+  items.forEach(it => {
+    ctx.fillStyle = it.correct ? '#ffd27f' : '#ffffff';
+    ctx.fillRect(it.x, it.y, it.w, it.h);
+    ctx.strokeStyle = '#c8b59a'; ctx.strokeRect(it.x, it.y, it.w, it.h);
+    ctx.fillStyle = '#222'; ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(it.term, it.x + it.w/2, it.y + it.h/2 + 6);
+  });
+
+  // particles
+  particles.forEach(p => {
+    ctx.globalAlpha = Math.max(0, p.life / 80);
+    ctx.fillStyle = p.color || '#fff'; ctx.fillRect(p.x, p.y, 4, 4);
+    ctx.globalAlpha = 1;
+  });
+
+  // HUD overlay
+  ctx.fillStyle = '#111'; ctx.font = '12px sans-serif'; ctx.textAlign = 'right';
+  ctx.fillText('Poeng: ' + score, W - 16, 22);
+  ctx.fillText('Liv: ' + lives, W - 16, 40);
+}
+
+/* ----------- Loop control ----------- */
+let raf;
+function loop(){
+  update(); draw();
+  if(running && !paused) raf = requestAnimationFrame(loop);
+}
+function startLoop(){ cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); }
+
+/* ----------- Controls ----------- */
+function jump(){
+  if(!running) return;
+  if(player.jumping || player.sliding) return;
+  player.vy = -14;
+  player.jumping = true;
+}
+function slide(){
+  if(!running) return;
+  if(player.jumping || player.sliding) return;
+  player.sliding = true;
+  player.slideTimer = 50;
+  player.h = 34;
+  player.y = H - 100;
+}
+
+/* key listeners */
+window.addEventListener('keydown', e => {
+  if(e.code === 'Space'){ e.preventDefault(); jump(); }
+  if(e.key === 'ArrowDown'){ e.preventDefault(); slide(); }
+  if(e.key === 'p'){ paused = !paused; pauseBtn.textContent = paused ? 'Fortsett' : 'Pause'; if(!paused) startLoop(); }
+});
+
+/* click/tap on canvas => jump (or start) */
+canvas.addEventListener('pointerdown', () => { if(!running) reset(); else jump(); });
+
+startBtn.addEventListener('click', reset);
+pauseBtn.addEventListener('click', () => { paused = !paused; pauseBtn.textContent = paused ? 'Fortsett' : 'Pause'; if(!paused) startLoop(); });
+
+function gameOver(){
+  running = false; paused = true;
+  defEl.textContent = `Spillet er over — Poeng: ${score}. Trykk Start for ny runde.`;
+}
+
+/* ----------- Init ---------- */
+player = createPlayer();
+pickTarget();
+updateHUD();
+draw();
+defEl.style.fontStyle = 'italic';
+
+</script>
+</body>
+</html>
